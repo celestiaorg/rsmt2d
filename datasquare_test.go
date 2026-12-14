@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/celestiaorg/merkletree"
 	"github.com/celestiaorg/nmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -283,25 +282,20 @@ func TestRootAPI(t *testing.T) {
 	}
 }
 
-func TestDefaultTreeProofs(t *testing.T) {
-	result, err := newDataSquare([][]byte{{1, 2}, {3, 4}, {5, 6}, {7, 8}}, NewDefaultTree, 2)
-	if err != nil {
-		panic(err)
-	}
-	_, proof, proofIndex, numLeaves, err := computeRowProof(result, 1, 1)
-	if err != nil {
-		t.Errorf("Got unexpected error: %v", err)
-	}
+func TestDefaultTreeRowRoot(t *testing.T) {
+	square, err := newDataSquare([][]byte{{1, 2}, {3, 4}, {5, 6}, {7, 8}}, NewDefaultTree, 2)
+	require.NoError(t, err)
 
-	if len(proof) != 2 {
-		t.Errorf("computing row proof for (1, 1) in 2x2 square failed; expecting proof set of length 2")
+	leaf := func(d []byte) []byte {
+		h := sha256.Sum256(append([]byte{0x00}, d...))
+		return h[:]
 	}
-	if proofIndex != 1 {
-		t.Errorf("computing row proof for (1, 1) in 2x2 square failed; expecting proof index of 1")
-	}
-	if numLeaves != 2 {
-		t.Errorf("computing row proof for (1, 1) in 2x2 square failed; expecting number of leaves to be 2")
-	}
+	left, right := leaf([]byte{5, 6}), leaf([]byte{7, 8})
+	want := sha256.Sum256(append(append([]byte{0x01}, left...), right...))
+
+	got, err := square.getRowRoot(1)
+	require.NoError(t, err)
+	assert.Equal(t, want[:], got)
 }
 
 func Test_setRowSlice(t *testing.T) {
@@ -515,54 +509,12 @@ func BenchmarkEDSRootsWithBufferedErasuredNMT(b *testing.B) {
 	}
 }
 
-// computeRowProof builds the Merkle tree for row rowIdx of ds using the
-// square's tree constructor and returns a Merkle inclusion proof for the share
-// at column colIdx within that row. It returns:
-//
-//   - merkleRoot: the Merkle root of the row.
-//   - proof: the proof set for the share. Its first element is the share data
-//     itself, followed by the sibling hashes needed to reconstruct the row
-//     root, ordered from the leaf up to the root.
-//   - proofIndex: the index of the share within the row (equal to colIdx).
-//   - numLeaves: the number of leaves in the row's tree (equal to ds.width).
-//   - err: a non-nil error if any share in the row could not be pushed onto
-//     the tree.
-//
-// The dataSquare must have been constructed with NewDefaultTree because the
-// proof is generated via the underlying merkletree.Tree.
-func computeRowProof(ds *dataSquare, rowIdx uint, colIdx uint) ([]byte, [][]byte, uint, uint, error) {
-	tree := ds.createTreeFn(Row, rowIdx)
-	data := ds.row(rowIdx)
-
-	for i := uint(0); i < ds.width; i++ {
-		err := tree.Push(data[i])
-		if err != nil {
-			return nil, nil, 0, 0, err
-		}
-	}
-
-	merkleRoot, proof, proofIndex, numLeaves := treeProve(tree.(*DefaultTree), int(colIdx))
-	return merkleRoot, proof, uint(proofIndex), uint(numLeaves), nil
-}
-
-func treeProve(d *DefaultTree, idx int) (merkleRoot []byte, proofSet [][]byte, proofIndex uint64, numLeaves uint64) {
-	if err := d.SetIndex(uint64(idx)); err != nil {
-		panic(fmt.Sprintf("don't call prove on a already used tree: %v", err))
-	}
-	for _, l := range d.leaves {
-		d.Tree.Push(l)
-	}
-	return d.Prove()
-}
-
 type errorTree struct {
-	*merkletree.Tree
 	leaves [][]byte
 }
 
 func newErrorTree(_ Axis, _ uint) Tree {
 	return &errorTree{
-		Tree:   merkletree.New(sha256.New()),
 		leaves: make([][]byte, 0, 128),
 	}
 }
