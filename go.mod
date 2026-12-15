@@ -3,7 +3,7 @@ module github.com/celestiaorg/rsmt2d
 go 1.26.0
 
 require (
-	github.com/celestiaorg/nmt v0.24.5
+	github.com/celestiaorg/nmt v0.24.6
 	github.com/klauspost/reedsolomon v1.14.2
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/sync v0.25.0
