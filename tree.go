@@ -2,8 +2,7 @@ package rsmt2d
 
 import (
 	"crypto/sha256"
-
-	"github.com/celestiaorg/merkletree"
+	"math/bits"
 )
 
 // TreeConstructorFn creates a fresh Tree instance to be used as the Merkle tree
@@ -43,15 +42,18 @@ func releaseTree(tree Tree) {
 
 var _ Tree = &DefaultTree{}
 
+// DefaultTree is a binary Merkle tree that uses SHA-256. A leaf hash is
+// sha256(0x00 || data) and an inner node hash is sha256(0x01 || left || right).
+// When the number of leaves is not a power of two, the left subtree holds the
+// largest power of two that is less than the number of leaves (RFC 6962). The
+// root of an empty tree is nil.
 type DefaultTree struct {
-	*merkletree.Tree
 	leaves [][]byte
 	root   []byte
 }
 
 func NewDefaultTree(_ Axis, _ uint) Tree {
 	return &DefaultTree{
-		Tree:   merkletree.New(sha256.New()),
 		leaves: make([][]byte, 0, 128),
 	}
 }
@@ -63,11 +65,38 @@ func (d *DefaultTree) Push(data []byte) error {
 }
 
 func (d *DefaultTree) Root() ([]byte, error) {
-	if d.root == nil {
-		for _, l := range d.leaves {
-			d.Tree.Push(l)
-		}
-		d.root = d.Tree.Root()
+	if d.root == nil && len(d.leaves) > 0 {
+		d.root = merkleRoot(d.leaves)
 	}
 	return d.root, nil
+}
+
+var (
+	leafHashPrefix = []byte{0x00}
+	nodeHashPrefix = []byte{0x01}
+)
+
+// merkleRoot returns the root of the binary Merkle tree over leaves. leaves
+// must not be empty.
+func merkleRoot(leaves [][]byte) []byte {
+	if len(leaves) == 1 {
+		h := sha256.New()
+		h.Write(leafHashPrefix)
+		h.Write(leaves[0])
+		return h.Sum(nil)
+	}
+	k := splitPoint(len(leaves))
+	left := merkleRoot(leaves[:k])
+	right := merkleRoot(leaves[k:])
+	h := sha256.New()
+	h.Write(nodeHashPrefix)
+	h.Write(left)
+	h.Write(right)
+	return h.Sum(nil)
+}
+
+// splitPoint returns the largest power of two that is less than n. n must be
+// greater than one.
+func splitPoint(n int) int {
+	return 1 << (bits.Len(uint(n-1)) - 1)
 }
