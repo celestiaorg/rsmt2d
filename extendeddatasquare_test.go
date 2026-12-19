@@ -329,3 +329,16 @@ func TestNewExtendedDataSquareRejectsWidthAboveMaxChunks(t *testing.T) {
 		})
 	}
 }
+
+func TestExtendedDataSquareDeepCopyErrorDoesNotPanic(t *testing.T) {
+	codec := NewLeoRSCodec()
+	eds, err := NewExtendedDataSquare(codec, NewDefaultTree, 4, 64)
+	require.NoError(t, err)
+
+	var cp ExtendedDataSquare
+	require.NotPanics(t, func() {
+		cp, err = eds.deepCopy(codec)
+	})
+	require.Error(t, err)
+	assert.Nil(t, cp.dataSquare)
+}
