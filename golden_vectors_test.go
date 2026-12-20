@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/celestiaorg/nmt"
+	"github.com/klauspost/reedsolomon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -158,5 +159,62 @@ func TestExtendedDataSquareGoldenRoots(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, hashRoots(rowRoots, colRoots))
 		})
+	}
+}
+
+// leopardCPUOptions lists encoder options that select each code path of
+// klauspost/reedsolomon. Options for SIMD features that the CPU does not have
+// change nothing, so all cases pass on every machine.
+var leopardCPUOptions = []struct {
+	name string
+	opts []reedsolomon.Option
+}{
+	{"no GFNI", []reedsolomon.Option{reedsolomon.WithGFNI(false), reedsolomon.WithAVXGFNI(false)}},
+	{"no AVX512", []reedsolomon.Option{reedsolomon.WithAVX512(false), reedsolomon.WithGFNI(false), reedsolomon.WithAVXGFNI(false)}},
+	{"SSSE3 only", []reedsolomon.Option{reedsolomon.WithAVX512(false), reedsolomon.WithGFNI(false), reedsolomon.WithAVXGFNI(false), reedsolomon.WithAVX2(false)}},
+	{"generic", []reedsolomon.Option{
+		reedsolomon.WithAVX512(false), reedsolomon.WithGFNI(false), reedsolomon.WithAVXGFNI(false),
+		reedsolomon.WithAVX2(false), reedsolomon.WithSSSE3(false), reedsolomon.WithSSE2(false),
+		reedsolomon.WithNEON(false), reedsolomon.WithSVE(false),
+	}},
+}
+
+// TestLeoRSCodecGoldenParityAllCPUPaths checks that every SIMD code path of
+// klauspost/reedsolomon gives the parity that LeoRSCodec gives. If two code
+// paths differ, nodes on different CPUs compute different data roots. The
+// sizes cover the Leopard GF(2^8) and GF(2^16) fields and the largest original
+// data square width that celestia-app uses (512).
+func TestLeoRSCodecGoldenParityAllCPUPaths(t *testing.T) {
+	testCases := []struct {
+		numShares int
+		shareSize int
+		want      string
+	}{
+		{4, 64, "4e3c331923807deafbdf720491a59094740d381f18a38fa62d1a7a1835b4c81d"},
+		{128, 512, "dcfec504f3b92a7edd0a3bcb73a9b6c7c95fae484706f6bd3c2a0de1c54ca9a6"},
+		{256, 512, "eafd50a36e58452a6a4835e29ff8298439e89327adc285670243b15af829c9b1"},
+		{512, 512, "614c5c25fb9f597f37637743cd6184e3e0dd0780fa2897e790f0d599e019ec64"},
+	}
+	codec := NewLeoRSCodec()
+	for _, tc := range testCases {
+		data := deterministicShares(tc.numShares, tc.shareSize)
+		parity, err := codec.Encode(data)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, hashShares(parity), "LeoRSCodec, %d shares", tc.numShares)
+
+		for _, cpu := range leopardCPUOptions {
+			t.Run(fmt.Sprintf("%d shares/%s", tc.numShares, cpu.name), func(t *testing.T) {
+				opts := append([]reedsolomon.Option{reedsolomon.WithLeopardGF(true)}, cpu.opts...)
+				enc, err := reedsolomon.New(tc.numShares, tc.numShares, opts...)
+				require.NoError(t, err)
+				shards := make([][]byte, 2*tc.numShares)
+				copy(shards, deterministicShares(tc.numShares, tc.shareSize))
+				for i := tc.numShares; i < len(shards); i++ {
+					shards[i] = make([]byte, tc.shareSize)
+				}
+				require.NoError(t, enc.Encode(shards))
+				assert.Equal(t, tc.want, hashShares(shards[tc.numShares:]))
+			})
+		}
 	}
 }
