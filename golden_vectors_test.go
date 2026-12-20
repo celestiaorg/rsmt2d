@@ -3,6 +3,7 @@ package rsmt2d
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"sort"
@@ -179,6 +180,27 @@ var leopardCPUOptions = []struct {
 	}},
 }
 
+// nonRepeatingShares returns count shares of size bytes. Each 32-byte block
+// is SHA-256(count, size, share, block), so no block or Leopard chunk repeats.
+// deterministicShares repeats every 256 bytes, which could hide a code path
+// that reads the wrong chunk.
+func nonRepeatingShares(count, size int) [][]byte {
+	shares := make([][]byte, count)
+	var counter [32]byte
+	for i := range shares {
+		shares[i] = make([]byte, size)
+		for block := 0; block*sha256.Size < size; block++ {
+			binary.BigEndian.PutUint64(counter[0:], uint64(count))
+			binary.BigEndian.PutUint64(counter[8:], uint64(size))
+			binary.BigEndian.PutUint64(counter[16:], uint64(i))
+			binary.BigEndian.PutUint64(counter[24:], uint64(block))
+			sum := sha256.Sum256(counter[:])
+			copy(shares[i][block*sha256.Size:], sum[:])
+		}
+	}
+	return shares
+}
+
 // TestLeoRSCodecGoldenParityAllCPUPaths checks that every SIMD code path of
 // klauspost/reedsolomon gives the parity that LeoRSCodec gives. If two code
 // paths differ, nodes on different CPUs compute different data roots. The
@@ -190,14 +212,14 @@ func TestLeoRSCodecGoldenParityAllCPUPaths(t *testing.T) {
 		shareSize int
 		want      string
 	}{
-		{4, 64, "4e3c331923807deafbdf720491a59094740d381f18a38fa62d1a7a1835b4c81d"},
-		{128, 512, "dcfec504f3b92a7edd0a3bcb73a9b6c7c95fae484706f6bd3c2a0de1c54ca9a6"},
-		{256, 512, "eafd50a36e58452a6a4835e29ff8298439e89327adc285670243b15af829c9b1"},
-		{512, 512, "614c5c25fb9f597f37637743cd6184e3e0dd0780fa2897e790f0d599e019ec64"},
+		{4, 64, "801397c16f93c938b055db875757b6df5002caa2cd45cd9c3314184d12818d39"},
+		{128, 512, "1d79a13979c7fd6a135f930b3ee0683cca1645fcb85e00bd76d791d52f52cf8b"},
+		{256, 512, "5dba5235b6ada9a32b365c680b60c4bc3ed66e64bd97caaf6c046f5d082aa12b"},
+		{512, 512, "706260fc2428e95fcdea9a145c34c88bc64a226029bcb890af9f5a03c92d032b"},
 	}
 	codec := NewLeoRSCodec()
 	for _, tc := range testCases {
-		data := deterministicShares(tc.numShares, tc.shareSize)
+		data := nonRepeatingShares(tc.numShares, tc.shareSize)
 		parity, err := codec.Encode(data)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, hashShares(parity), "LeoRSCodec, %d shares", tc.numShares)
@@ -208,7 +230,7 @@ func TestLeoRSCodecGoldenParityAllCPUPaths(t *testing.T) {
 				enc, err := reedsolomon.New(tc.numShares, tc.numShares, opts...)
 				require.NoError(t, err)
 				shards := make([][]byte, 2*tc.numShares)
-				copy(shards, deterministicShares(tc.numShares, tc.shareSize))
+				copy(shards, nonRepeatingShares(tc.numShares, tc.shareSize))
 				for i := tc.numShares; i < len(shards); i++ {
 					shards[i] = make([]byte, tc.shareSize)
 				}
